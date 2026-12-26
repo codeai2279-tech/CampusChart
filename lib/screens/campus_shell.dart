@@ -1,8 +1,13 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../data/demo_data.dart';
 import '../models/campus_models.dart';
+import '../services/supabase_campus_provider.dart';
+import '../widgets/supabase_account_panel.dart';
 
 const _pageNames = [
   'Dashboard',
@@ -27,7 +32,10 @@ const _pageIcons = [
 ];
 
 class CampusShell extends StatefulWidget {
-  const CampusShell({super.key});
+  const CampusShell({this.backend, this.backendInitializationError, super.key});
+
+  final SupabaseCampusProvider? backend;
+  final String? backendInitializationError;
 
   @override
   State<CampusShell> createState() => _CampusShellState();
@@ -36,25 +44,123 @@ class CampusShell extends StatefulWidget {
 class _CampusShellState extends State<CampusShell> {
   int _selectedPage = 0;
   late List<StudyTask> _tasks;
+  StreamSubscription<AuthState>? _authSubscription;
+  String? _observedUserId;
+  String? _syncError;
+  bool _isCloudSynced = false;
 
   @override
   void initState() {
     super.initState();
     _tasks = List.of(demoTasks);
+    final backend = widget.backend;
+    if (backend != null) {
+      _observedUserId = backend.currentUserId;
+      if (_observedUserId != null) {
+        _tasks = [];
+        _loadAccountTasks();
+      }
+      _authSubscription = backend.authChanges.listen(_onAuthChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    _authSubscription?.cancel();
+    super.dispose();
+  }
+
+  void _onAuthChanged(AuthState state) {
+    final userId = state.session?.user.id;
+    if (userId == _observedUserId) return;
+    _observedUserId = userId;
+    if (userId == null) {
+      setState(() {
+        _tasks = List.of(demoTasks);
+        _isCloudSynced = false;
+        _syncError = null;
+      });
+    } else {
+      setState(() {
+        _tasks = [];
+        _isCloudSynced = false;
+        _syncError = null;
+      });
+      _loadAccountTasks();
+    }
+  }
+
+  Future<void> _loadAccountTasks() async {
+    final backend = widget.backend;
+    final userId = backend?.currentUserId;
+    if (backend == null || userId == null) return;
+    try {
+      var tasks = await backend.loadTasks();
+      if (tasks.isEmpty) {
+        if (backend.currentUserId != userId) return;
+        await backend.seedStarterTasks();
+        tasks = await backend.loadTasks();
+      }
+      if (backend.currentUserId != userId) return;
+      if (!mounted) return;
+      setState(() {
+        _tasks = tasks;
+        _isCloudSynced = true;
+        _syncError = null;
+      });
+    } catch (error) {
+      if (backend.currentUserId != userId) return;
+      if (!mounted) return;
+      setState(() {
+        _isCloudSynced = false;
+        _syncError = 'Could not load your cloud tasks: $error';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_syncError!),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   void _navigate(int index) => setState(() => _selectedPage = index);
 
-  void _toggleTask(StudyTask task, bool isComplete) {
+  Future<void> _toggleTask(StudyTask task, bool isComplete) async {
+    final updatedTask = task.copyWith(isComplete: isComplete);
     setState(() {
       _tasks = _tasks
-          .map(
-            (item) => item.id == task.id
-                ? item.copyWith(isComplete: isComplete)
-                : item,
-          )
+          .map((item) => item.id == task.id ? updatedTask : item)
           .toList();
     });
+    final backend = widget.backend;
+    final userId = backend?.currentUserId;
+    if (backend == null || userId == null) return;
+    try {
+      await backend.saveTask(updatedTask);
+      if (mounted && backend.currentUserId == userId) {
+        setState(() {
+          _syncError = null;
+          _isCloudSynced = true;
+        });
+      }
+    } catch (error) {
+      if (backend.currentUserId != userId) return;
+      if (!mounted) return;
+      setState(() {
+        _tasks = _tasks
+            .map((item) => item.id == task.id ? task : item)
+            .toList();
+        _isCloudSynced = false;
+        _syncError = 'Could not save this task to your account: $error';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_syncError!),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   @override
@@ -64,14 +170,27 @@ class _CampusShellState extends State<CampusShell> {
         tasks: _tasks,
         onToggleTask: _toggleTask,
         onNavigate: _navigate,
+        isCloudSynced: _isCloudSynced,
       ),
       TasksScreen(tasks: _tasks, onToggleTask: _toggleTask),
       const ResourcesScreen(),
       const StudyGroupsScreen(),
       const MusicScreen(),
       const MembershipScreen(),
-      const ProfileScreen(),
-      MoreScreen(onNavigate: _navigate),
+      ProfileScreen(
+        backend: widget.backend,
+        email: widget.backend?.currentUserEmail,
+        isCloudSynced: _isCloudSynced,
+        initializationError:
+            widget.backendInitializationError ??
+            SupabaseCampusProvider.configurationError ??
+            _syncError,
+      ),
+      MoreScreen(
+        onNavigate: _navigate,
+        isCloudSynced: _isCloudSynced,
+        isSignedIn: widget.backend?.currentUserId != null,
+      ),
     ];
 
     return LayoutBuilder(
@@ -112,6 +231,7 @@ class _CampusShellState extends State<CampusShell> {
                     _DesktopNavigation(
                       selectedPage: _selectedPage,
                       onSelect: _navigate,
+                      isCloudSynced: _isCloudSynced,
                     ),
                     const VerticalDivider(width: 1, thickness: 1),
                     Expanded(child: pages[_selectedPage]),
@@ -170,10 +290,12 @@ class _DesktopNavigation extends StatelessWidget {
   const _DesktopNavigation({
     required this.selectedPage,
     required this.onSelect,
+    required this.isCloudSynced,
   });
 
   final int selectedPage;
   final ValueChanged<int> onSelect;
+  final bool isCloudSynced;
 
   @override
   Widget build(BuildContext context) {
@@ -237,9 +359,9 @@ class _DesktopNavigation extends StatelessWidget {
                 ),
               ),
             ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(24, 12, 24, 20),
-              child: _DemoBadge(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
+              child: _DemoBadge(isCloudSynced: isCloudSynced),
             ),
           ],
         ),
@@ -322,25 +444,37 @@ class _BrandMark extends StatelessWidget {
 }
 
 class _DemoBadge extends StatelessWidget {
-  const _DemoBadge();
+  const _DemoBadge({this.isCloudSynced = false});
+
+  final bool isCloudSynced;
 
   @override
   Widget build(BuildContext context) {
+    final color = isCloudSynced
+        ? const Color(0xFF227A62)
+        : const Color(0xFF9C6811);
+    final background = isCloudSynced
+        ? const Color(0xFFE8F6F1)
+        : const Color(0xFFFFF4DF);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFF4DF),
+        color: background,
         borderRadius: BorderRadius.circular(30),
       ),
-      child: const Row(
+      child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.science_outlined, size: 14, color: Color(0xFF9C6811)),
-          SizedBox(width: 6),
+          Icon(
+            isCloudSynced ? Icons.cloud_done_outlined : Icons.science_outlined,
+            size: 14,
+            color: color,
+          ),
+          const SizedBox(width: 6),
           Text(
-            'DEMO MODE',
+            isCloudSynced ? 'CLOUD SYNC' : 'DEMO MODE',
             style: TextStyle(
-              color: Color(0xFF9C6811),
+              color: color,
               fontSize: 10,
               fontWeight: FontWeight.w800,
               letterSpacing: 0.6,
@@ -357,12 +491,14 @@ class DashboardScreen extends StatelessWidget {
     required this.tasks,
     required this.onToggleTask,
     required this.onNavigate,
+    this.isCloudSynced = false,
     super.key,
   });
 
   final List<StudyTask> tasks;
   final void Function(StudyTask task, bool isComplete) onToggleTask;
   final ValueChanged<int> onNavigate;
+  final bool isCloudSynced;
 
   @override
   Widget build(BuildContext context) {
@@ -372,7 +508,10 @@ class DashboardScreen extends StatelessWidget {
       title: 'Good afternoon, Alex',
       subtitle: 'A little progress today goes a long way.',
       children: [
-        const Align(alignment: Alignment.centerLeft, child: _DemoBadge()),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: _DemoBadge(isCloudSynced: isCloudSynced),
+        ),
         const SizedBox(height: 14),
         _WelcomeCard(remainingTasks: remaining, onTap: () => onNavigate(1)),
         const SizedBox(height: 22),
@@ -1504,7 +1643,18 @@ class _PlanCard extends StatelessWidget {
 }
 
 class ProfileScreen extends StatefulWidget {
-  const ProfileScreen({super.key});
+  const ProfileScreen({
+    this.backend,
+    this.email,
+    this.isCloudSynced = false,
+    this.initializationError,
+    super.key,
+  });
+
+  final SupabaseCampusProvider? backend;
+  final String? email;
+  final bool isCloudSynced;
+  final String? initializationError;
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -1535,21 +1685,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
               ),
               const SizedBox(width: 14),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Alex Johnson',
-                      style: TextStyle(
+                      widget.email ?? 'Alex Johnson',
+                      style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    SizedBox(height: 4),
+                    const SizedBox(height: 4),
                     Text(
-                      'Student profile · local demo',
-                      style: TextStyle(color: Color(0xFF858B9C), fontSize: 11),
+                      widget.email == null
+                          ? 'Student profile · local demo'
+                          : 'Student account · Supabase',
+                      style: const TextStyle(
+                        color: Color(0xFF858B9C),
+                        fontSize: 11,
+                      ),
                     ),
                   ],
                 ),
@@ -1560,6 +1715,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
             ],
           ),
+        ),
+        SupabaseAccountPanel(
+          backend: widget.backend,
+          email: widget.email,
+          isCloudSynced: widget.isCloudSynced,
+          initializationError: widget.initializationError,
         ),
         const SizedBox(height: 22),
         const _SectionHeading(title: 'Privacy controls'),
@@ -1598,13 +1759,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
         ),
         const SizedBox(height: 18),
-        const _InfoBanner(
+        _InfoBanner(
           icon: Icons.lock_outline_rounded,
-          title: 'Your data stays on this device',
-          message:
-              'This demo has no account or cloud sync. Before launch, authentication, access controls, retention, and privacy disclosures need to be configured.',
-          color: Color(0xFFF0F1FF),
-          iconColor: Color(0xFF5267E8),
+          title: widget.email == null
+              ? 'Demo data stays on this device'
+              : widget.isCloudSynced
+              ? 'Study tasks are synced'
+              : 'Cloud sync needs attention',
+          message: widget.email == null
+              ? 'No account or cloud sync is active until Supabase is configured and you sign in.'
+              : widget.isCloudSynced
+              ? 'Your tasks are saved to your Supabase account and protected by row-level security.'
+              : widget.initializationError ??
+                    'Signed in, but task sync is still loading.',
+          color: widget.isCloudSynced
+              ? const Color(0xFFE8F6F1)
+              : const Color(0xFFF0F1FF),
+          iconColor: widget.isCloudSynced
+              ? const Color(0xFF227A62)
+              : const Color(0xFF5267E8),
         ),
       ],
     );
@@ -1612,9 +1785,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
 }
 
 class MoreScreen extends StatelessWidget {
-  const MoreScreen({required this.onNavigate, super.key});
+  const MoreScreen({
+    required this.onNavigate,
+    this.isCloudSynced = false,
+    this.isSignedIn = false,
+    super.key,
+  });
 
   final ValueChanged<int> onNavigate;
+  final bool isCloudSynced;
+  final bool isSignedIn;
 
   @override
   Widget build(BuildContext context) {
@@ -1645,7 +1825,7 @@ class MoreScreen extends StatelessWidget {
             6,
             Icons.person_outline_rounded,
             'Profile & privacy',
-            'Manage your local demo profile and preferences.',
+            'Manage your account and privacy preferences.',
           ),
         ]) ...[
           _MoreTile(
@@ -1657,13 +1837,24 @@ class MoreScreen extends StatelessWidget {
           const SizedBox(height: 10),
         ],
         const SizedBox(height: 14),
-        const _InfoBanner(
+        _InfoBanner(
           icon: Icons.science_outlined,
-          title: 'You are using the MVP demo',
-          message:
-              'Accounts, cloud sync, calls, music playback, and payments are not connected.',
-          color: Color(0xFFFFF4DF),
-          iconColor: Color(0xFF9C6811),
+          title: isCloudSynced
+              ? 'Supabase connected'
+              : isSignedIn
+              ? 'Supabase sign-in active'
+              : 'You are using the MVP demo',
+          message: isCloudSynced
+              ? 'Supabase account and task sync are connected. Calls, music playback, and payments remain demos.'
+              : isSignedIn
+              ? 'You are signed in, but task sync needs attention. Check Profile & privacy. Calls, music playback, and payments remain demos.'
+              : 'Supabase accounts, cloud sync, calls, music playback, and payments are not connected.',
+          color: isCloudSynced
+              ? const Color(0xFFE8F6F1)
+              : const Color(0xFFFFF4DF),
+          iconColor: isCloudSynced
+              ? const Color(0xFF227A62)
+              : const Color(0xFF9C6811),
         ),
       ],
     );

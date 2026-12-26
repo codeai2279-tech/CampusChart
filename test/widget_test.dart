@@ -36,6 +36,19 @@ void main() {
     expect(tester.widget<Checkbox>(taskCheckbox).value, isTrue);
   });
 
+  testWidgets('profile explains Supabase setup when not configured', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const CampusChartApp());
+    await tester.tap(find.text('More').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Profile & privacy').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Supabase account & sync'), findsOneWidget);
+    expect(find.textContaining('Supabase is not configured.'), findsOneWidget);
+  });
+
   testWidgets('desktop layout uses sidebar navigation', (tester) async {
     tester.view.physicalSize = const Size(1280, 1024);
     tester.view.devicePixelRatio = 1;

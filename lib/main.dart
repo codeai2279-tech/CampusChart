@@ -1,13 +1,34 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'screens/campus_shell.dart';
+import 'services/supabase_campus_provider.dart';
 
-void main() {
-  runApp(const CampusChartApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  SupabaseCampusProvider? backend;
+  String? backendInitializationError;
+  try {
+    backend = await SupabaseCampusProvider.initialize();
+  } on Exception catch (error) {
+    backendInitializationError = error.toString();
+  }
+  runApp(
+    CampusChartApp(
+      backend: backend,
+      backendInitializationError: backendInitializationError,
+    ),
+  );
 }
 
 class CampusChartApp extends StatelessWidget {
-  const CampusChartApp({super.key});
+  const CampusChartApp({
+    this.backend,
+    this.backendInitializationError,
+    super.key,
+  });
+
+  final SupabaseCampusProvider? backend;
+  final String? backendInitializationError;
 
   @override
   Widget build(BuildContext context) {
@@ -29,7 +50,10 @@ class CampusChartApp extends StatelessWidget {
           surfaceTintColor: Colors.transparent,
         ),
       ),
-      home: const CampusShell(),
+      home: CampusShell(
+        backend: backend,
+        backendInitializationError: backendInitializationError,
+      ),
     );
   }
 }

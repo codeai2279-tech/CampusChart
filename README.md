@@ -30,13 +30,21 @@ On Windows, plugin-based development also requires Windows Developer Mode or an 
 
 ## Web hosting
 
-GitHub Actions builds and deploys the browser app to [GitHub Pages](https://codeai2279-tech.github.io/CampusChart/) when changes are pushed to `main` or the MVP branch. The web app uses demo data only; hosting it does not activate accounts, cloud sync, calls, music playback, or payments.
+GitHub Actions builds and deploys the browser app to [GitHub Pages](https://codeai2279-tech.github.io/CampusChart/) when changes are pushed to `main` or the MVP branch. Supabase accounts and task sync are enabled only after the repository variables in the setup below are configured. Study calls, music playback, and payments remain demos.
 
-## Integration status
+## Supabase setup
 
-The included sample content is local demo data; tasks and privacy preferences are not yet persisted. Provider interfaces in `lib/services/integration_ports.dart` are extension points, not live integrations.
+The app supports Supabase email/password accounts and private, per-user task sync. Until the app is configured, it remains in demo mode and keeps sample tasks locally.
 
-- **Supabase:** Configure a project, authentication, row-level security policies, and server-side data access before connecting real accounts. Never put service-role keys in the app.
+1. Create a Supabase project and run `supabase/schema.sql` in its SQL editor.
+2. In Supabase Authentication settings, enable email/password sign-in and add `https://codeai2279-tech.github.io/CampusChart/` to the allowed site URLs and redirect URLs.
+3. In the repository's **Settings → Secrets and variables → Actions → Variables**, add the project URL and its **publishable key** as variables named `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`. The Pages workflow passes them into the web build. These client values are public; row-level security in `supabase/schema.sql` isolates user data.
+4. Run `flutter run --dart-define=SUPABASE_URL=https://YOUR_PROJECT.supabase.co --dart-define=SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLIC_KEY` for local development, or push to the MVP branch to rebuild and deploy the site.
+
+Never put a Supabase service-role key in the app or GitHub Actions variables. Apply the SQL schema before signing in; the app reports database errors instead of silently treating them as successful sync.
+
+## Other integrations
+
 - **Study groups:** Live messaging and calls need an authenticated real-time/calling provider, consent and moderation controls, and server-side authorization.
 - **Music:** Music cards are discovery-only. Open and play tracks through their authorized providers, respecting each track's license; this app does not download or redistribute music.
 - **Subscriptions:** Prices and plans shown in the demo are illustrative. Apple App Store and Google Play billing, purchase verification, and entitlement management need store accounts and a trusted server integration. The demo does not process payments.
